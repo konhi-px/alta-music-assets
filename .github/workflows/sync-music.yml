@@ -1,0 +1,86 @@
+name: Sync ALTA Music
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "music/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-music:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build manifest and assets
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - << 'PY'
+          import hashlib, json, os, re, shutil
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          run_number = int(os.environ["RUN_NUMBER"])
+          repo = os.environ["REPO"]
+          tag = f"music-v{run_number}"
+          allowed_scenes = ("beranda", "blok", "catur", "bandara")
+          allowed_ext = {".m4a", ".ogg", ".mp3"}
+
+          music_dir = Path("music")
+          dist_dir = Path("dist")
+          if dist_dir.exists():
+              shutil.rmtree(dist_dir)
+          dist_dir.mkdir(parents=True)
+
+          tracks = []
+          for scene in allowed_scenes:
+              scene_dir = music_dir / scene
+              if not scene_dir.is_dir():
+                  continue
+              for f in sorted(scene_dir.iterdir()):
+                  if not f.is_file() or f.suffix.lower() not in allowed_ext:
+                      continue
+                  data = f.read_bytes()
+                  sha256 = hashlib.sha256(data).hexdigest()
+                  slug = re.sub(r"[^a-z0-9]+", "_", f.stem.lower()).strip("_") or "track"
+                  asset_name = f"{scene}_{slug}.{sha256[:8]}{f.suffix.lower()}"
+                  shutil.copy2(f, dist_dir / asset_name)
+                  tracks.append({
+                      "id": f"{scene}_{slug}",
+                      "scene": scene,
+                      "title": f.stem.replace("_", " ").replace("-", " ").strip(),
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/{asset_name}",
+                      "sha256": sha256,
+                      "size_bytes": len(data),
+                      "loop": True,
+                  })
+
+          manifest = {
+              "manifest_seq": run_number,
+              "generated_at": datetime.now(timezone.utc).isoformat(),
+              "tracks": tracks,
+          }
+          (dist_dir / "music-manifest.json").write_text(
+              json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+          print(f"Prepared {len(tracks)} track(s) for {tag}")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          TAG="music-v${RUN_NUMBER}"
+          gh release create "${TAG}" dist/* \
+            --latest \
+            --title "ALTA Music v${RUN_NUMBER}" \
+            --notes "Update otomatis musik ALTA (seq ${RUN_NUMBER})"
